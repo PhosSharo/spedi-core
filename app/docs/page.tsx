@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ApiReferenceReact } from '@scalar/api-reference-react';
-import { getApiUrl } from '@/lib/api';
+import { apiFetch, getApiUrl, getWsUrl } from '@/lib/api';
 import { getCurrentUser, getToken } from '@/lib/auth-store';
 import {
     RiBookOpenLine, RiCodeLine, RiShieldCheckLine,
@@ -117,7 +117,7 @@ function OverviewSection() {
     return (
         <SpecPanel title="System Overview">
             <p>
-                SPEDI is an IoT-based autonomous RC boat. The backend orchestrates communication between three clients — an ESP32 device (Arduino firmware), a Flutter mobile controller, and a Next.js admin dashboard — through a Fastify server on Railway, a self-hosted Mosquitto MQTT broker, and a PostgreSQL database.
+                SPEDI is an IoT-based autonomous RC boat. The backend orchestrates communication between three clients — an ESP32 device (Arduino firmware), a Flutter mobile controller, and a Next.js admin dashboard — through a self-hosted Fastify API server, Mosquitto MQTT broker, and PostgreSQL database running via Docker Compose.
             </p>
 
             <Subsection title="Device Shadow Pattern">
@@ -134,32 +134,57 @@ function OverviewSection() {
 
 // ── Section 2: Infrastructure ────────────────────────────────────────
 
-function InfraSection() {
+interface EndpointInfo {
+    apiUrl: string;
+    wsUrl: string;
+    mqttPublicHost: string;
+    mqttPublicPort: string;
+    mqttInternalEndpoint: string;
+}
+
+function deriveDefaultEndpointInfo(): EndpointInfo {
     const apiUrl = getApiUrl();
+    const wsUrl = getWsUrl();
+    let mqttHost = '127.0.0.1';
+    try {
+        mqttHost = new URL(apiUrl).hostname || '127.0.0.1';
+    } catch {
+        // Keep fallback
+    }
+    return {
+        apiUrl,
+        wsUrl,
+        mqttPublicHost: mqttHost,
+        mqttPublicPort: '1883',
+        mqttInternalEndpoint: 'mosquitto : 1883',
+    };
+}
+
+function InfraSection({ info }: { info: EndpointInfo }) {
     return (
         <SpecPanel title="Infrastructure & Endpoints">
             <Subsection title="Connection Endpoints">
                 <div className="p-3 border border-border bg-foreground/5 rounded-sm space-y-1 font-mono text-[11px]">
-                    <KVRow label="REST API Base" value={apiUrl} />
-                    <KVRow label="SSE Event Stream" value={`${apiUrl}/events?token=<JWT>`} />
-                    <KVRow label="WebSocket Control" value={`${apiUrl.replace(/^http/, 'ws')}/control?token=<JWT>`} />
+                    <KVRow label="REST API Base" value={info.apiUrl} />
+                    <KVRow label="SSE Event Stream" value={`${info.apiUrl}/events?token=<JWT>`} />
+                    <KVRow label="WebSocket Control" value={`${info.wsUrl}/control?token=<JWT>`} />
                     <div className="border-t border-border/50 mt-2 pt-2">
-                        <KVRow label="MQTT Public Proxy" value="ballast.proxy.rlwy.net : 29053" />
-                        <KVRow label="MQTT Internal (Railway)" value="spedi-mqtt.railway.internal : 1883" />
+                        <KVRow label="MQTT Public Endpoint" value={`${info.mqttPublicHost} : ${info.mqttPublicPort}`} />
+                        <KVRow label="MQTT Internal (Docker)" value={info.mqttInternalEndpoint} />
                     </div>
                 </div>
             </Subsection>
 
             <Subsection title="MQTT Broker Accounts">
                 <DataTable
-                    headers={['Account', 'Username', 'Password', 'Permissions']}
+                    headers={['Account', 'Username', 'Password Source', 'Permissions']}
                     rows={[
-                        ['Device', 'device', 'spedi2026', 'Read: joystick, route  ·  Write: status, camera'],
-                        ['Server', 'server', 'spedi2026', 'Full read/write on all topics'],
+                        ['Device', 'device', 'mosquitto/passwd', 'Read: joystick, route  ·  Write: status, camera'],
+                        ['Server', 'server', 'MQTT_PASSWORD (.env)', 'Write: joystick, route  ·  Read: status, camera'],
                     ]}
                 />
                 <p className="mt-2">
-                    The server is the sole legitimate publisher to command topics (<code>joystick</code>, <code>route</code>). The device can only subscribe to those topics and publish to <code>status</code> and <code>camera</code>. Passwords are managed via hashed <code>passwd</code> and <code>acl</code> files baked into the Mosquitto Docker image at deploy time.
+                    The server is the sole legitimate publisher to command topics (<code>joystick</code>, <code>route</code>). The device can only subscribe to those topics and publish to <code>status</code> and <code>camera</code>. Passwords are managed via hashed <code>passwd</code> and <code>acl</code> files baked into the Mosquitto Docker image at build time.
                 </p>
             </Subsection>
 
@@ -177,7 +202,7 @@ function InfraSection() {
 
 // ── Section 3: Arduino / Firmware ────────────────────────────────────
 
-function ArduinoSection() {
+function ArduinoSection({ info }: { info: EndpointInfo }) {
     return (
         <SpecPanel title="Arduino / Firmware Integration">
             <Subsection title="MQTT Connection">
@@ -186,10 +211,10 @@ function ArduinoSection() {
                 </p>
                 <CodeBlock lang="cpp" title="Connection Setup (C++)">{`#include <PubSubClient.h>
 
-const char* mqtt_server = "ballast.proxy.rlwy.net";
-const int   mqtt_port   = 29053;
+const char* mqtt_server = "${info.mqttPublicHost}";
+const int   mqtt_port   = ${info.mqttPublicPort};
 const char* mqtt_user   = "device";
-const char* mqtt_pass   = "spedi2026";
+const char* mqtt_pass   = "<DEVICE_MQTT_PASSWORD>";
 
 void setupMQTT() {
     mqttClient.setServer(mqtt_server, mqtt_port);
@@ -283,7 +308,7 @@ function MobileSection() {
 // Response 200
 {
   "user":    { "id": "uuid", "email": "pilot@spedi.io", "is_superuser": false },
-  "session": { "access_token": "<JWT>", "refresh_token": "...", "expires_in": 3600 }
+  "session": { "access_token": "<JWT>", "refresh_token": "", "expires_in": 86400 }
 }`}</CodeBlock>
                 <p className="mt-2">
                     Store the <code>access_token</code> in memory — not <code>SharedPreferences</code> or local storage. Pass it as <code>Authorization: Bearer &lt;JWT&gt;</code> on all subsequent REST requests.
@@ -400,7 +425,7 @@ source.addEventListener('syslog', (e) => {
 
             <Subsection title="Connection Stability">
                 <p>
-                    The server sends an SSE comment line (<code>:\n\n</code>) every 30 seconds as a heartbeat. This prevents Railway and Vercel reverse proxies from closing idle connections. The response includes <code>X-Accel-Buffering: no</code> to disable proxy buffering and ensure events are flushed immediately.
+                    The server sends an SSE comment line (<code>:\n\n</code>) every 30 seconds as a heartbeat. This prevents reverse proxies (Nginx/Caddy) and browsers from closing idle connections. The response includes <code>X-Accel-Buffering: no</code> to disable proxy buffering and ensure events are flushed immediately.
                 </p>
                 <p>
                     If the connection drops, <code>EventSource</code> reconnects automatically. On reconnect, the server re-flushes the initial state.
@@ -649,7 +674,7 @@ function PublicMobileSection() {
 // Response 200
 {
   "user":    { "id": "uuid", "email": "pilot@spedi.io", "is_superuser": false },
-  "session": { "access_token": "<JWT>", "refresh_token": "...", "expires_in": 3600 }
+  "session": { "access_token": "<JWT>", "refresh_token": "", "expires_in": 86400 }
 }`}</CodeBlock>
                 <p className="mt-2">
                     Store the <code>access_token</code> securely in memory. Include it in the <code>Authorization: Bearer &lt;JWT&gt;</code> header for all subsequent REST requests.
@@ -889,6 +914,39 @@ function PublicGuidesTab() {
 
 function AdminGuidesTab() {
     const [activeSection, setActiveSection] = useState<GuideSection>('overview');
+    const [endpointInfo, setEndpointInfo] = useState<EndpointInfo>(() => deriveDefaultEndpointInfo());
+
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            try {
+                const res = await apiFetch('/config');
+                if (!res.ok || cancelled) return;
+                const data = await res.json();
+                const endpoints: Array<{ label: string; value: string }> = data.endpoints || [];
+                const findVal = (prefix: string) => endpoints.find((e) => e.label.startsWith(prefix))?.value;
+
+                const apiUrl = findVal('REST API Base') || getApiUrl();
+                const wsUrl = apiUrl.replace(/^http/, 'ws');
+                const mqttPublic = findVal('MQTT Public') || '';
+                const mqttInternal = findVal('MQTT Internal') || 'mosquitto : 1883';
+                const [rawHost, rawPort] = mqttPublic.split(':').map((s) => s.trim());
+
+                if (!cancelled) {
+                    setEndpointInfo({
+                        apiUrl,
+                        wsUrl,
+                        mqttPublicHost: rawHost || deriveDefaultEndpointInfo().mqttPublicHost,
+                        mqttPublicPort: rawPort || '1883',
+                        mqttInternalEndpoint: mqttInternal,
+                    });
+                }
+            } catch {
+                // Keep default derived endpoints
+            }
+        })();
+        return () => { cancelled = true; };
+    }, []);
 
     return (
         <div className="flex gap-0 flex-1 overflow-hidden">
@@ -929,8 +987,8 @@ function AdminGuidesTab() {
             {/* Section Content — CSS hidden toggle, all remain mounted */}
             <div className="flex-1 overflow-y-auto pl-6 pr-2 pb-16">
                 <div className={activeSection === 'overview' ? '' : 'hidden'}><OverviewSection /></div>
-                <div className={activeSection === 'infra' ? '' : 'hidden'}><InfraSection /></div>
-                <div className={activeSection === 'arduino' ? '' : 'hidden'}><ArduinoSection /></div>
+                <div className={activeSection === 'infra' ? '' : 'hidden'}><InfraSection info={endpointInfo} /></div>
+                <div className={activeSection === 'arduino' ? '' : 'hidden'}><ArduinoSection info={endpointInfo} /></div>
                 <div className={activeSection === 'mobile' ? '' : 'hidden'}><MobileSection /></div>
                 <div className={activeSection === 'sse' ? '' : 'hidden'}><SseSection /></div>
                 <div className={activeSection === 'shadow' ? '' : 'hidden'}><ShadowSection /></div>
@@ -942,12 +1000,20 @@ function AdminGuidesTab() {
 // ── API Reference Tab ────────────────────────────────────────────────
 
 function ReferenceTab({ token }: { token: string | null }) {
+    const apiUrl = useMemo(() => getApiUrl(), []);
+    const specUrl = useMemo(() => `${apiUrl}/openapi.json?v=${Date.now()}`, [apiUrl]);
+
     return (
         <div className="flex-1 flex flex-col overflow-y-auto rounded-sm border border-border">
             <ApiReferenceReact
                 configuration={{
-                    url: `${getApiUrl()}/openapi.json?v=${Date.now()}`,
-                    servers: [],
+                    url: specUrl,
+                    servers: [
+                        {
+                            url: apiUrl,
+                            description: 'SPEDI API Server',
+                        },
+                    ],
                     theme: 'kepler',
                     layout: 'classic',
                     hideModels: true,

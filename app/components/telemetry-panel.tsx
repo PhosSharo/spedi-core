@@ -30,6 +30,7 @@ export function TelemetryPanel() {
     // Subscribe to telemetry events via shared SSE context
     useSseEvent('telemetry', useCallback((data: any) => {
         setTelemetry(data.payload);
+        setDeviceStatus('online');
     }, []));
 
     useSseEvent('device_online', useCallback(() => {

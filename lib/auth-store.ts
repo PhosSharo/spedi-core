@@ -12,24 +12,41 @@ let memoryToken: string | null = null;
 let cachedUser: AuthUser | null = null;
 let verifiedToken: string | null = null;
 
-function isJwtExpired(token: string): boolean {
+export function decodeJwtPayload(token: string): Record<string, any> | null {
     try {
         const parts = token.split('.');
-        if (parts.length !== 3) return true;
+        if (parts.length !== 3) return null;
+
         const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-        const payload = JSON.parse(atob(base64));
-        if (typeof payload.exp === 'number') {
-            return Date.now() >= payload.exp * 1000;
+        const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+
+        let jsonStr: string;
+        if (typeof atob === 'function') {
+            const binary = atob(padded);
+            const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+            jsonStr = new TextDecoder().decode(bytes);
+        } else {
+            jsonStr = Buffer.from(padded, 'base64').toString('utf-8');
         }
-        return false;
+
+        return JSON.parse(jsonStr);
     } catch {
-        return true;
+        return null;
     }
+}
+
+export function isJwtExpired(token: string): boolean {
+    const payload = decodeJwtPayload(token);
+    if (!payload) return true;
+    if (typeof payload.exp === 'number') {
+        return Date.now() >= payload.exp * 1000;
+    }
+    return false;
 }
 
 export const setToken = (t: string | null) => {
     memoryToken = t;
-    if (!t) {
+    if (!t || t !== verifiedToken) {
         cachedUser = null;
         verifiedToken = null;
     }
@@ -66,18 +83,29 @@ export const getToken = (): string | null => {
  * Authenticate against the Fastify API (POST /auth/login) and persist the signed HS256 JWT.
  */
 export async function loginDirect(email: string, password: string) {
-    const res = await fetch(`${getApiUrl()}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-    });
+    const apiUrl = getApiUrl();
+    let res: Response;
+
+    try {
+        res = await fetch(`${apiUrl}/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password }),
+        });
+    } catch {
+        throw new Error(`Cannot reach API server at ${apiUrl}. Verify the backend is running and accessible.`);
+    }
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-        throw new Error(data?.message || data?.error || 'Authentication failed');
+        throw new Error(data?.message || data?.error || `Authentication failed (HTTP ${res.status})`);
     }
 
-    const accessToken: string = data.session.access_token;
+    const accessToken: string | undefined = data?.session?.access_token;
+    if (!accessToken || !data?.user) {
+        throw new Error('Invalid login response from API server');
+    }
+
     const user: AuthUser = {
         id: data.user.id,
         email: data.user.email,
@@ -140,8 +168,12 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
             },
         });
 
-        if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
             setToken(null);
+            return null;
+        }
+
+        if (!res.ok) {
             return null;
         }
 

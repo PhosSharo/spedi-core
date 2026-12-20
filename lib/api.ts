@@ -1,25 +1,57 @@
 import { getToken } from './auth-store';
 
+declare global {
+    interface Window {
+        __SPEDI_API_URL__?: string;
+        _apiUrlLogged?: boolean;
+    }
+}
+
+const DEFAULT_API_URL = 'http://127.0.0.1:3000';
+
+function stripTrailingSlashes(url: string): string {
+    return url.trim().replace(/\/+$/, '');
+}
+
 /**
  * Helper to dynamically resolve the API base URL.
- * If NEXT_PUBLIC_API_URL points to localhost/127.0.0.1, but the user is accessing the dashboard
- * via a network IP (e.g., from a mobile phone testing the system), this rewrites the API URL
- * to point to that network IP. Otherwise, remote devices would try to connect to their own loopback.
+ * Priority:
+ *  1. Runtime-injected `window.__SPEDI_API_URL__` (from server env in app/layout.tsx)
+ *  2. Build-time `process.env.NEXT_PUBLIC_API_URL`
+ *  3. Default self-hosted API URL (`http://127.0.0.1:3000`)
+ *
+ * If the resolved URL points to localhost/127.0.0.1, but the user opens the dashboard
+ * via a VPS IP or LAN IP, rewrite the host to `window.location.hostname` so remote
+ * browsers connect to the VPS/host API instead of their own loopback interface.
  */
-function resolveApiUrl(): string {
-    const defaultUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:3001';
-    let resolvedUrl = defaultUrl;
+export function resolveApiUrl(): string {
+    const runtimeUrl =
+        typeof window !== 'undefined' && typeof window.__SPEDI_API_URL__ === 'string'
+            ? window.__SPEDI_API_URL__.trim()
+            : '';
 
-    if (typeof window !== 'undefined' && (defaultUrl.includes('127.0.0.1') || defaultUrl.includes('localhost'))) {
-        const host = window.location.hostname;
-        if (host !== '127.0.0.1' && host !== 'localhost') {
-            resolvedUrl = defaultUrl.replace(/127\.0\.0\.1|localhost/, host);
+    const rawUrl = runtimeUrl || (process.env.NEXT_PUBLIC_API_URL || '').trim() || DEFAULT_API_URL;
+    let resolvedUrl = stripTrailingSlashes(rawUrl);
+
+    if (typeof window !== 'undefined') {
+        try {
+            const parsed = new URL(resolvedUrl);
+            const isLocalTarget = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+            const browserHost = window.location.hostname;
+            const isLocalBrowser = browserHost === '127.0.0.1' || browserHost === 'localhost';
+
+            if (isLocalTarget && browserHost && !isLocalBrowser) {
+                parsed.hostname = browserHost;
+                resolvedUrl = stripTrailingSlashes(parsed.toString());
+            }
+        } catch {
+            // Keep raw resolvedUrl if not a standard absolute URL
         }
-    }
-    
-    if (typeof window !== 'undefined' && !(window as any)._apiUrlLogged) {
-        console.log(`[SPEDI] Using API URL: ${resolvedUrl}`);
-        (window as any)._apiUrlLogged = true;
+
+        if (!window._apiUrlLogged) {
+            console.log(`[SPEDI] Using API URL: ${resolvedUrl}`);
+            window._apiUrlLogged = true;
+        }
     }
 
     return resolvedUrl;
@@ -27,8 +59,8 @@ function resolveApiUrl(): string {
 
 /**
  * Centralised fetch helper that:
- *  1. Prepends the correct backend URL (Railway in prod, localhost in dev, or network IP for testers).
- *  2. Attaches the in-memory JWT as a Bearer token.
+ *  1. Prepends the resolved backend URL (VPS domain/IP, Docker host, or localhost).
+ *  2. Attaches the JWT as a Bearer token.
  *
  * Usage:  const res = await apiFetch('/devices');
  */
@@ -49,7 +81,8 @@ export async function apiFetch(
         headers['Content-Type'] = 'application/json';
     }
 
-    return fetch(`${resolveApiUrl()}${path}`, { ...options, headers });
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    return fetch(`${resolveApiUrl()}${normalizedPath}`, { ...options, headers });
 }
 
 /** The raw backend base URL — used for SSE/WebSocket where apiFetch can't be used. */

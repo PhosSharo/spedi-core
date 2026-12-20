@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { RiLoader4Line, RiSave3Line, RiCloseLine, RiEdit2Line, RiCheckLine, RiLockLine, RiRefreshLine, RiServerLine } from "@remixicon/react";
-import { apiFetch } from '@/lib/api';
+import { apiFetch, getApiUrl, getWsUrl } from '@/lib/api';
 
 interface ConfigRow {
     id: number;
@@ -18,25 +18,35 @@ interface SystemEndpoint {
     value: string;
 }
 
-// ── Hardcoded Fallback Defaults ───────────────────────────────────────
-// If the API call fails or the backend hasn't deployed yet,
-// these values keep the config page functional.
-const FALLBACK_ENDPOINTS: SystemEndpoint[] = [
-    { label: 'REST API Base', value: 'https://spedi-core-production-0bb0.up.railway.app' },
-    { label: 'SSE Event Stream', value: 'https://spedi-core-production-0bb0.up.railway.app/events?token=<JWT>' },
-    { label: 'WebSocket Control', value: 'wss://spedi-core-production-0bb0.up.railway.app/control?token=<JWT>' },
-    { label: 'MQTT Public Proxy', value: 'ballast.proxy.rlwy.net : 29053' },
-    { label: 'MQTT Internal (Railway)', value: 'spedi-mqtt.railway.internal : 1883' },
-    { label: 'MQTT Device Creds', value: 'device : spedi2026' },
-    { label: 'MQTT Server Creds', value: 'server : spedi2026' },
-];
+// ── Runtime Fallback Defaults ─────────────────────────────────────────
+// Derived from the active self-hosted API URL when GET /config hasn't loaded yet.
+function buildFallbackEndpoints(): SystemEndpoint[] {
+    const apiBase = getApiUrl();
+    const wsBase = getWsUrl();
+    let mqttHost = '127.0.0.1';
+    try {
+        mqttHost = new URL(apiBase).hostname || '127.0.0.1';
+    } catch {
+        // Keep default fallback
+    }
+
+    return [
+        { label: 'REST API Base', value: apiBase },
+        { label: 'SSE Event Stream', value: `${apiBase}/events?token=<JWT>` },
+        { label: 'WebSocket Control', value: `${wsBase}/control?token=<JWT>` },
+        { label: 'MQTT Public Endpoint', value: `${mqttHost} : 1883` },
+        { label: 'MQTT Internal Broker', value: 'mosquitto : 1883' },
+        { label: 'MQTT Device User', value: 'device (configured in mosquitto/passwd)' },
+        { label: 'MQTT Server User', value: 'server (configured via MQTT_USERNAME)' },
+    ];
+}
 
 const FALLBACK_IMMUTABLE_KEYS = ['mqtt_broker_host', 'mqtt_broker_port'];
 
 export default function ConfigManager() {
     const [configData, setConfigData] = useState<ConfigRow[]>([]);
     const [immutableKeys, setImmutableKeys] = useState<string[]>(FALLBACK_IMMUTABLE_KEYS);
-    const [systemEndpoints, setSystemEndpoints] = useState<SystemEndpoint[]>(FALLBACK_ENDPOINTS);
+    const [systemEndpoints, setSystemEndpoints] = useState<SystemEndpoint[]>([]);
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [editKeyString, setEditKeyString] = useState<string>('');
     const [editValue, setEditValue] = useState<string>('');
@@ -48,8 +58,12 @@ export default function ConfigManager() {
     const fetchAll = useCallback(async () => {
         try {
             setRefreshing(true);
+            setError(null);
             const res = await apiFetch('/config');
-            if (!res.ok) throw new Error('Failed to fetch config');
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData.message || errData.error || `Failed to fetch config (HTTP ${res.status})`);
+            }
 
             const data = await res.json();
 
@@ -57,16 +71,20 @@ export default function ConfigManager() {
             if (Array.isArray(data)) {
                 // Legacy: backend returns raw array
                 setConfigData(data);
+                setSystemEndpoints(buildFallbackEndpoints());
             } else {
                 setConfigData(data.config || []);
                 if (data.immutableKeys) setImmutableKeys(data.immutableKeys);
                 if (data.endpoints && data.endpoints.length > 0) {
                     setSystemEndpoints(data.endpoints);
+                } else {
+                    setSystemEndpoints(buildFallbackEndpoints());
                 }
             }
-        } catch (err) {
+        } catch (err: any) {
             console.error('Failed to load config:', err);
-            setError('Failed to fetch configuration data. Showing cached defaults.');
+            setSystemEndpoints(buildFallbackEndpoints());
+            setError(err?.message || 'Failed to fetch configuration data. Showing local defaults.');
         } finally {
             setRefreshing(false);
         }
@@ -102,8 +120,8 @@ export default function ConfigManager() {
             });
 
             if (!res.ok) {
-                const errData = await res.json();
-                throw new Error(errData.error || 'Failed to save configuration');
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData.message || errData.error || 'Failed to save configuration');
             }
 
             // Update local state with the saved value and fresh timestamp

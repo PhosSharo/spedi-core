@@ -4,6 +4,7 @@ import { sseService } from '../services/sse.service';
 import { deviceService } from '../services/device.service';
 import { logService } from '../services/log.service';
 import { cameraService } from '../services/camera.service';
+import { mqttService } from '../services/mqtt.service';
 
 const realtimeRoutes: FastifyPluginAsync = async (fastify) => {
     /**
@@ -36,6 +37,15 @@ const realtimeRoutes: FastifyPluginAsync = async (fastify) => {
         sseService.addClient(connectionId, reply);
 
         try {
+            // Flush current MQTT connection status immediately so dashboard indicator initializes accurately
+            sseService.sendToClient(connectionId, {
+                type: mqttService.isConnected ? 'device_online' : 'device_offline',
+                payload: {
+                    status: mqttService.isConnected ? 'online' : 'offline',
+                    timestamp: new Date().toISOString(),
+                },
+            });
+
             // Flush all active shadows (including emulator 'default')
             const activeDeviceIds = deviceService.getActiveShadowDeviceIds();
 

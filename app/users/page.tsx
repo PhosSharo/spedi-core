@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { RiLoader4Line, RiDeleteBinLine, RiAddLine, RiUserLine, RiEdit2Line, RiShieldUserLine, RiUserStarLine } from "@remixicon/react";
+import { useEffect, useState, useCallback } from 'react';
+import { RiLoader4Line, RiDeleteBinLine, RiAddLine, RiUserLine, RiEdit2Line, RiUserStarLine, RiRefreshLine, RiCloseLine } from "@remixicon/react";
 import { apiFetch } from '@/lib/api';
 import { Modal } from '@/app/components/modal';
 
@@ -15,6 +15,7 @@ interface User {
 export default function UsersPage() {
     const [users, setUsers] = useState<User[]>([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
 
     // Modals
     const [isAddOpen, setIsAddOpen] = useState(false);
@@ -27,20 +28,26 @@ export default function UsersPage() {
     const [formSaving, setFormSaving] = useState(false);
     const [formError, setFormError] = useState('');
 
-    useEffect(() => {
-        fetchUsers();
-    }, []);
-
-    const fetchUsers = async () => {
+    const fetchUsers = useCallback(async () => {
         try {
+            setLoadError(null);
             const res = await apiFetch('/users');
-            if (res.ok) setUsers(await res.json());
-        } catch (err) {
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `Failed to load users (HTTP ${res.status})`);
+            }
+            setUsers(await res.json());
+        } catch (err: any) {
             console.error('Failed to load users:', err);
+            setLoadError(err?.message || 'Failed to load users from API server.');
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        fetchUsers();
+    }, [fetchUsers]);
 
     const openAdd = () => {
         setFormError('');
@@ -72,8 +79,8 @@ export default function UsersPage() {
                 body: JSON.stringify(formData),
             });
             if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.error || `HTTP ${res.status}`);
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
             }
             const newUser = await res.json();
             setUsers(prev => [...prev, newUser]);
@@ -102,8 +109,8 @@ export default function UsersPage() {
                 body: JSON.stringify(updateBody),
             });
             if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.error || `HTTP ${res.status}`);
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
             }
 
             // Refresh list to show updates
@@ -123,8 +130,8 @@ export default function UsersPage() {
         try {
             const res = await apiFetch(`/users/${selectedUser.id}`, { method: 'DELETE' });
             if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.error || `HTTP ${res.status}`);
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
             }
             setUsers(prev => prev.filter(u => u.id !== selectedUser.id));
             setIsDeleteOpen(false);
@@ -150,7 +157,21 @@ export default function UsersPage() {
                     <h1 className="text-lg font-bold tracking-widest uppercase font-sans text-foreground">User_Management //</h1>
                     <p className="text-[10px] text-muted-foreground mt-1 uppercase font-sans tracking-widest">Administrative control of system authentication accounts</p>
                 </div>
+                <button
+                    onClick={fetchUsers}
+                    className="p-1.5 text-muted-foreground hover:text-foreground rounded-sm transition-colors border border-border"
+                    title="Refresh Users"
+                >
+                    <RiRefreshLine size={14} />
+                </button>
             </div>
+
+            {loadError && (
+                <div className="rounded-sm bg-foreground text-background border border-foreground p-3 text-[10px] font-bold uppercase tracking-widest flex items-center gap-2 font-sans">
+                    <RiCloseLine size={16} />
+                    {loadError}
+                </div>
+            )}
 
             <div className="flex flex-col gap-4 flex-1">
                 <div className="rounded-sm border border-border bg-background p-4 flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
@@ -221,7 +242,7 @@ export default function UsersPage() {
                                                 <div className="flex items-center justify-end gap-2">
                                                     <button
                                                         onClick={() => openEdit(u)}
-                                                        disabled={u.is_superuser && u.email !== formData.email} // Simplified check, mainly to emphasize lack of superuser edit
+                                                        disabled={u.is_superuser}
                                                         className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors text-[10px] uppercase tracking-widest font-sans bg-background border border-border px-2 py-1 rounded-sm hover:border-foreground disabled:opacity-30 disabled:pointer-events-none"
                                                     >
                                                         <RiEdit2Line size={12} />

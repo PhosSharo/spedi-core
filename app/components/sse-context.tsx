@@ -54,7 +54,7 @@ export function SseProvider({ children }: { children: React.ReactNode }) {
         }
 
         setConnectionState('connecting');
-        const sse = new EventSource(`${getApiUrl()}/events?token=${token}`);
+        const sse = new EventSource(`${getApiUrl()}/events?token=${encodeURIComponent(token)}`);
         eventSourceRef.current = sse;
 
         sse.onopen = () => {

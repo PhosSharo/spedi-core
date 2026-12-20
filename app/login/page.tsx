@@ -4,21 +4,27 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { RiRobot2Line, RiLoader4Line, RiErrorWarningLine } from '@remixicon/react';
 import { loginDirect } from '@/lib/auth-store';
+import { getApiUrl } from '@/lib/api';
 
 export default function LoginPage() {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
+    const [apiEndpoint, setApiEndpoint] = useState<string>('');
     const router = useRouter();
+
+    useEffect(() => {
+        setApiEndpoint(getApiUrl());
+    }, []);
 
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
         setError(null);
         try {
-            await loginDirect(email, password);
-            router.push('/');
+            const { user } = await loginDirect(email, password);
+            router.replace(user.is_superuser ? '/' : '/docs');
         } catch (err: any) {
             setError(err.message || 'An unexpected error occurred');
         } finally {
@@ -64,7 +70,7 @@ export default function LoginPage() {
 
                     {error && (
                         <div className="flex items-center gap-2 text-[10px] text-background bg-foreground border border-foreground p-2 rounded-sm mt-2 uppercase tracking-wide font-bold">
-                            <RiErrorWarningLine size={14} />
+                            <RiErrorWarningLine size={14} className="shrink-0" />
                             <span>{error}</span>
                         </div>
                     )}
@@ -77,6 +83,12 @@ export default function LoginPage() {
                         {loading ? <RiLoader4Line className="animate-spin" size={14} /> : "Authenticate >>"}
                     </button>
                 </form>
+
+                {apiEndpoint && (
+                    <div className="mt-4 pt-3 border-t border-border/50 text-[10px] text-muted-foreground font-mono break-all">
+                        API: {apiEndpoint}
+                    </div>
+                )}
             </div>
 
             <p className="mt-8 text-[10px] text-muted-foreground z-10 uppercase tracking-widest font-sans">Unauthorized access is strictly prohibited || AC_LOGGED</p>

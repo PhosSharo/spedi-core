@@ -4,11 +4,13 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:dashboard": "next dev -p 3001",
     "dev:backend": "cross-env PORT=3001 nodemon --watch \"src/**/*.ts\" --exec \"ts-node src/server.ts\"",
     "build:frontend": "next build",
     "build:backend": "tsc -p tsconfig.build.json",
     "build": "npm run build:frontend && npm run build:backend",
     "start": "next start",
+    "start:dashboard": "next start -p 3001",
     "start:backend": "node dist/server.js",
     "lint": "next lint",
     "test": "vitest run",

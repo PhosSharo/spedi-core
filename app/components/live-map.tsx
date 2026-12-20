@@ -14,6 +14,7 @@ const LS_KEY = 'spedi_last_pos';
 
 /** Read last known position from localStorage (synchronous, instant). */
 function getStoredPosition(): [number, number] | null {
+    if (typeof window === 'undefined') return null;
     try {
         const raw = localStorage.getItem(LS_KEY);
         if (!raw) return null;
@@ -45,6 +46,7 @@ export function LiveMap({ isVisible = true }: { isVisible?: boolean }) {
     const rafRef = useRef<number>(0);
     const [isExpanded, setIsExpanded] = useState(false);
     const [mapLoaded, setMapLoaded] = useState(false);
+    const [hasFix, setHasFix] = useState(false);
 
     // Resolve initial center: localStorage > region default
     const initialCenter = useRef<[number, number]>(getStoredPosition() ?? REGION_DEFAULT);
@@ -231,9 +233,19 @@ export function LiveMap({ isVisible = true }: { isVisible?: boolean }) {
                 if (state.reported?.lat && state.reported?.lng) {
                     const lat = Number(state.reported.lat);
                     const lng = Number(state.reported.lng);
-                    if (!isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0) {
+                    if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
                         prevPos.current = { lat, lng };
                         nextPos.current = { lat, lng };
+                        hasReceivedTelemetry.current = true;
+                        setHasFix(true);
+                        const src = mapRef.current?.getSource('boat-position') as GeoJSONSource | undefined;
+                        if (src) {
+                            src.setData({
+                                type: 'Feature',
+                                geometry: { type: 'Point', coordinates: [lng, lat] },
+                                properties: {},
+                            });
+                        }
                         mapRef.current?.flyTo({ center: [lng, lat], duration: 1000 });
                     }
                 }
@@ -318,6 +330,7 @@ export function LiveMap({ isVisible = true }: { isVisible?: boolean }) {
         nextPos.current = { lat, lng };
         lastPulseTime.current = now;
         hasReceivedTelemetry.current = true;
+        setHasFix(true);
 
         // Persist to localStorage on every tick
         storePosition(lng, lat);
@@ -495,7 +508,7 @@ export function LiveMap({ isVisible = true }: { isVisible?: boolean }) {
                 </div>
 
                 <div className="flex items-center gap-2">
-                    {!hasReceivedTelemetry.current && (
+                    {!hasFix && (
                         <span className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
                             AWAITING_FIX
                         </span>

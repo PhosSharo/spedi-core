@@ -22,12 +22,42 @@ interface SystemEndpoint {
 /** Lazily computed and cached. Refreshed only on explicit call to rebuildCache(). */
 let cachedSystemEndpoints: SystemEndpoint[] | null = null;
 
-function buildSystemEndpoints(): SystemEndpoint[] {
+function isLocalHostUrl(url: string): boolean {
+    try {
+        const parsed = new URL(url);
+        return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    } catch {
+        return false;
+    }
+}
+
+function getRequestApiBase(request?: FastifyRequest): string | null {
+    if (!request) return null;
+    const forwardedHost = (request.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
+    const host = forwardedHost || request.headers.host;
+    if (!host) return null;
+    const hostWithoutPort = host.split(':')[0];
+    if (!hostWithoutPort || hostWithoutPort === 'localhost' || hostWithoutPort === '127.0.0.1') {
+        return null;
+    }
+    const forwardedProto = (request.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+    const proto = forwardedProto || request.protocol || 'http';
+    return `${proto}://${host}`;
+}
+
+function buildSystemEndpoints(request?: FastifyRequest): SystemEndpoint[] {
     const publicDomain = (process.env.PUBLIC_DOMAIN || '').trim();
     const configuredApiUrl = (process.env.PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_URL || '').trim();
+    const requestApiBase = getRequestApiBase(request);
+
+    const nonLocalConfiguredUrl =
+        configuredApiUrl && !isLocalHostUrl(configuredApiUrl) ? configuredApiUrl : '';
+
     const apiBase = (
-        configuredApiUrl ||
+        nonLocalConfiguredUrl ||
         (publicDomain ? (/^https?:\/\//i.test(publicDomain) ? publicDomain : `https://${publicDomain}`) : '') ||
+        requestApiBase ||
+        configuredApiUrl ||
         `http://127.0.0.1:${process.env.PORT || 3000}`
     ).replace(/\/+$/, '');
 
@@ -41,9 +71,19 @@ function buildSystemEndpoints(): SystemEndpoint[] {
     const mqttInternalHost = (process.env.MQTT_HOST || process.env.MQTT_BROKER_HOST || '').trim() || cleanDbHost || 'mosquitto';
     const mqttInternalPort = (process.env.MQTT_PORT || process.env.MQTT_BROKER_PORT || '').trim() || configService.get('mqtt_broker_port') || '1883';
 
+    let derivedHostFromApi = '';
+    try {
+        const parsedApi = new URL(apiBase);
+        if (parsedApi.hostname && parsedApi.hostname !== '127.0.0.1' && parsedApi.hostname !== 'localhost') {
+            derivedHostFromApi = parsedApi.hostname;
+        }
+    } catch {
+        // Ignore invalid URL
+    }
+
     const derivedPublicHost = publicDomain
         ? publicDomain.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0]
-        : '';
+        : derivedHostFromApi;
     const mqttPublicHost = (process.env.MQTT_PUBLIC_HOST || '').trim() || derivedPublicHost || mqttInternalHost;
     const mqttPublicPort = (process.env.MQTT_PUBLIC_PORT || '').trim() || mqttInternalPort;
     const mqttServerUser = (process.env.MQTT_USERNAME || 'server').trim();
@@ -59,9 +99,9 @@ function buildSystemEndpoints(): SystemEndpoint[] {
     ];
 }
 
-function getSystemEndpoints(): SystemEndpoint[] {
-    if (!cachedSystemEndpoints) {
-        cachedSystemEndpoints = buildSystemEndpoints();
+function getSystemEndpoints(request?: FastifyRequest): SystemEndpoint[] {
+    if (!cachedSystemEndpoints || request) {
+        return buildSystemEndpoints(request);
     }
     return cachedSystemEndpoints;
 }
@@ -136,7 +176,7 @@ export default async function configRoutes(fastify: FastifyInstance) {
         return {
             config,
             immutableKeys: IMMUTABLE_KEYS,
-            endpoints: getSystemEndpoints(),
+            endpoints: getSystemEndpoints(request),
         };
     });
 

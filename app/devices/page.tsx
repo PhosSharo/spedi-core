@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { RiLoader4Line, RiDeleteBinLine, RiAddLine, RiServerLine, RiEdit2Line } from "@remixicon/react";
+import { useEffect, useState, useCallback } from 'react';
+import { RiLoader4Line, RiDeleteBinLine, RiAddLine, RiServerLine, RiEdit2Line, RiRefreshLine, RiCloseLine } from "@remixicon/react";
 import { apiFetch } from '@/lib/api';
 import { Modal } from '@/app/components/modal';
 
@@ -15,6 +15,7 @@ interface Device {
 export default function DevicesPage() {
     const [devices, setDevices] = useState<Device[]>([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
 
     // Modals
     const [isAddOpen, setIsAddOpen] = useState(false);
@@ -27,20 +28,26 @@ export default function DevicesPage() {
     const [formSaving, setFormSaving] = useState(false);
     const [formError, setFormError] = useState('');
 
-    useEffect(() => {
-        fetchDevices();
-    }, []);
-
-    const fetchDevices = async () => {
+    const fetchDevices = useCallback(async () => {
         try {
+            setLoadError(null);
             const devRes = await apiFetch('/devices');
-            if (devRes.ok) setDevices(await devRes.json());
-        } catch (err) {
+            if (!devRes.ok) {
+                const err = await devRes.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `Failed to load devices (HTTP ${devRes.status})`);
+            }
+            setDevices(await devRes.json());
+        } catch (err: any) {
             console.error('Failed to load devices:', err);
+            setLoadError(err?.message || 'Failed to load devices from API server.');
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        fetchDevices();
+    }, [fetchDevices]);
 
     const openAdd = () => {
         setFormError('');
@@ -72,8 +79,8 @@ export default function DevicesPage() {
                 body: JSON.stringify(formData),
             });
             if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.error || `HTTP ${res.status}`);
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
             }
             const newDevice = await res.json();
             setDevices(prev => [...prev, newDevice]);
@@ -97,8 +104,8 @@ export default function DevicesPage() {
                 body: JSON.stringify(formData),
             });
             if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.error || `HTTP ${res.status}`);
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
             }
             const updatedDevice = await res.json();
             setDevices(prev => prev.map(d => d.id === updatedDevice.id ? updatedDevice : d));
@@ -117,8 +124,8 @@ export default function DevicesPage() {
         try {
             const res = await apiFetch(`/devices/${selectedDevice.id}`, { method: 'DELETE' });
             if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.error || `HTTP ${res.status}`);
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
             }
             setDevices(prev => prev.filter(d => d.id !== selectedDevice.id));
             setIsDeleteOpen(false);
@@ -144,7 +151,21 @@ export default function DevicesPage() {
                     <h1 className="text-lg font-bold tracking-widest uppercase font-sans text-foreground">Device_Management //</h1>
                     <p className="text-[10px] text-muted-foreground mt-1 uppercase font-sans tracking-widest">Provision and manage registered hardware units</p>
                 </div>
+                <button
+                    onClick={fetchDevices}
+                    className="p-1.5 text-muted-foreground hover:text-foreground rounded-sm transition-colors border border-border"
+                    title="Refresh Devices"
+                >
+                    <RiRefreshLine size={14} />
+                </button>
             </div>
+
+            {loadError && (
+                <div className="rounded-sm bg-foreground text-background border border-foreground p-3 text-[10px] font-bold uppercase tracking-widest flex items-center gap-2 font-sans">
+                    <RiCloseLine size={16} />
+                    {loadError}
+                </div>
+            )}
 
             <div className="flex flex-col gap-4 flex-1">
                 <div className="rounded-sm border border-border bg-background p-4 flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
